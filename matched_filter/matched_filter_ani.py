@@ -18,6 +18,8 @@ from astropy.convolution import Gaussian2DKernel, convolve
 from astropy.table import Table
 from astropy.io import fits
 from astropy import stats
+import cupy as cp
+from cupyx.scipy.ndimage import gaussian_filter
 
 def get_xposvector(xarcmin_min, xarcmin_max, pixsize):
     """
