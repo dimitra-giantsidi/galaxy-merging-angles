@@ -41,87 +41,55 @@ def get_yposvector(xarcmin_min, xarcmin_max, pixsize):
     xarray_out = numpy.arange(xarcmin_min+0.5*pixsize, xarcmin_max, pixsize)
     return xarray_out
 
-def mk_norm_backcmd(field, catalog, rmaglim=26.0, plot=False, \
-                    RAkey = 'c1', DECkey = 'c2', gmagkey = 'gmag', \
-                    # egmagkey = 'err_gmag', 
-                    rmagkey = 'rmag', \
-                    # ermagkey = 'err_rmag', \
-                    agmagkey = 'Ag', armagkey = 'Ar',pix=90.):
-    # pix=pix # arcsec
-    pixelsize=pix#/60.0 #arcmin
-    # pixelsize = pixelsize
-    cat = Table.read(catalog, format='fits')
-    RAin = cat[RAkey]
-    DECin = cat[DECkey]
-    gmagin = cat[gmagkey]
-    # egmagin = cat[egmagkey]
-    rmagin = cat[rmagkey]
-    # ermagin = cat[ermagkey]
-    agin = cat[agmagkey]
-    arin = cat[armagkey]
+def mk_norm_backcmd(field, catalog, rmaglim=26.0, plot=False,
+                    RAkey='c1', DECkey='c2', gmagkey='gmag', rmagkey='rmag',
+                    agmagkey='Ag', armagkey='Ar', pix=90., chunk=2_000_000):
+    pixelsize = pix
+    rbin = grbin = 0.15
+    grmin, grmax = -0.5, 1.5
+    rmin, rmax = 18.0001, rmaglim
+    gr_edges = numpy.arange(grmin, grmax, grbin)
+    r_edges = numpy.arange(rmin, rmax, rbin)
+    bckrad = 120.0
 
-    gmag = gmagin-agin
-    rmag = rmagin-arin
+    with fits.open(catalog, memmap=True) as hdul:
+        data = hdul[1].data
+        n = len(data)
+        ra_col, dec_col = data[RAkey], data[DECkey]
+        g_col, ag_col = data[gmagkey], data[agmagkey]
+        r_col, ar_col = data[rmagkey], data[armagkey]
 
-    #Background region is defined here; may need to tweak a little
-    midpoint_ra =  (min(RAin)+max(RAin))/2.  #define a background center
-    midpoint_dec = (min(DECin)+max(DECin))/2. #define a background center
-    bckrad= 120.0 #define a radius outside which is the background (needs to be same units as pix)
+        # pass 1: field extent (for the background centre)
+        ra_min = dec_min = numpy.inf
+        ra_max = dec_max = -numpy.inf
+        for s in range(0, n, chunk):
+            ra = numpy.asarray(ra_col[s:s+chunk], dtype=numpy.float64)
+            dec = numpy.asarray(dec_col[s:s+chunk], dtype=numpy.float64)
+            ra_min, ra_max = min(ra_min, ra.min()), max(ra_max, ra.max())
+            dec_min, dec_max = min(dec_min, dec.min()), max(dec_max, dec.max())
+        midpoint_ra = 0.5 * (ra_min + ra_max)
+        midpoint_dec = 0.5 * (dec_min + dec_max)
+        cosd = numpy.cos(numpy.deg2rad(midpoint_dec))
 
-    Xposb = 60.0*(RAin-midpoint_ra)*numpy.cos(midpoint_dec/180.0*numpy.pi)
-    Yposb = 60.0*(DECin-midpoint_dec)
-    # Xposb = RAin
-    # Yposb = DECin
-    dist = numpy.sqrt(Xposb*Xposb+Yposb*Yposb)
-    index = (dist > bckrad)
+        # pass 2: select background stars and accumulate the CMD histogram
+        counts = numpy.zeros((len(gr_edges) - 1, len(r_edges) - 1))
+        back_num = 0
+        for s in range(0, n, chunk):
+            sl = slice(s, s + chunk)
+            x = 60.0 * (numpy.asarray(ra_col[sl], dtype=numpy.float64) - midpoint_ra) * cosd
+            y = 60.0 * (numpy.asarray(dec_col[sl], dtype=numpy.float64) - midpoint_dec)
+            idx = (x * x + y * y) > bckrad ** 2
+            g = numpy.asarray(g_col[sl], dtype=numpy.float64)[idx] - numpy.asarray(ag_col[sl], dtype=numpy.float64)[idx]
+            r = numpy.asarray(r_col[sl], dtype=numpy.float64)[idx] - numpy.asarray(ar_col[sl], dtype=numpy.float64)[idx]
+            h, _, _ = numpy.histogram2d(g - r, r, bins=[gr_edges, r_edges])
+            counts += h
+            back_num += len(r)
 
-    g_fin = gmag[index]
-    r_fin = rmag[index]
-    gminr_fin = g_fin-r_fin
-    back_num=len(r_fin)
-  
-    # DIDNT USED TO HAVE THE FIRST TERM -> BUGGGG
-    areaback = (600*600) - (numpy.pi*bckrad*bckrad) # square field 10 deg edge length - central cut ->  for bg area
-    areapixel = pixelsize*pixelsize
-    arearatio = areaback/areapixel
-  
-    rbin = 0.15
-    grbin = 0.15
-    grmin=-0.5
-    grmax=1.5
-    rmin=18.0001
-    rmax=rmaglim
-  
-    backstars, xedges, yedges = numpy.histogram2d(gminr_fin,r_fin,bins = [numpy.arange(grmin, grmax, grbin), \
-                                                          numpy.arange(rmin, rmax, rbin)], \
-                                                  range = [[grmin, grmax], [rmin, rmax]])
-    
-    backstars = backstars.T
-    backstars = backstars/arearatio
+    areaback = (600 * 600) - (numpy.pi * bckrad * bckrad)
+    areapixel = pixelsize * pixelsize
+    backstars = counts.T / (areaback / areapixel)
     print('Total number of stars in background CMD')
     print(numpy.sum(backstars))
-
-    if plot:
-    
-        fig, axarr = plt.subplots(1, 2, figsize = (10, 5))
-        axarr[0].scatter(gminr_fin, r_fin, s = 1)
-        axarr[0].set_xlim([grmin, grmax])
-        axarr[0].set_ylim([rmin, rmax])
-        axarr[0].set_xlabel(r'$g-r$')
-        axarr[0].set_ylabel(r'$r$')
-        axarr[0].invert_yaxis()
-        
-        axarr[1].imshow(backstars[::-1, :], extent=[xedges[0], xedges[-1], \
-                                                    yedges[0], yedges[-1]], \
-                                            aspect="auto")
-        axarr[1].set_xlim([grmin, grmax])
-        axarr[1].set_ylim([rmin, rmax])
-        axarr[1].set_xlabel(r'$g-r$')
-        axarr[1].set_ylabel(r'$r$')
-        axarr[1].invert_yaxis()
-        plt.show()
-        # plt.savefig('../plots/storm_4096_3/' + field + '_backmap.png', bbox_inches='tight')
-        # plt.close()
     return backstars
     
 def mk_norm_objcmd_gd(field, sourcefile, rmaglim = 26.0, plot=False):
@@ -180,7 +148,7 @@ def matched_filter_gpu(
     catalog,
     rmaglim=26.0,
     plot=False,
-    Rakey="c1",
+    RAkey="c1",
     DECkey="c2",
     gmagkey="gmag",
     rmagkey="rmag",
@@ -202,55 +170,57 @@ def matched_filter_gpu(
         back_gpu[yo] = cp.mean(back_gpu) / 10.0
 
     wghtcmd_gpu = obj_gpu / back_gpu
-    termtwo = float(magbin * magbin * cpu.sum(obj_gpu))
+    termtwo = float(magbin * magbin * cp.sum(obj_gpu))
     denom = float(magbin * magbin * cp.sum(wghtcmd_gpu * obj_gpu))
 
-    tab = Table.read(catalog, format="fits")
-    g_fin = numpy.asarray(tab[gmagkey] - tab[agmagkey], dtype=numpy.float64)
-    r_fin = numpy.asarray(tab[rmagkey] - tab[armagkey], dtype=numpy.float64)
-    gminr_fin = g_fin - r_fin
-
-    RA_0 = 0.0
-    DEC_0 = 0.0
-    Xpos = 60.0 * (numpy.asarray(tab[RAkey], dtype=numpy.float64) - RA_0) * numpy.cos(numpy.deg2rad(DEC_0))
-    Ypos = 60.0 * (numpy.asarray(tab[DECkey], dtype=numpy.float64) - DEC_0)
+    rbin = 0.15
+    grbin = 0.15
+    grmin, grmax = -0.5, 1.5
+    rmin, rmax = 18.0001, rmaglim
+    gr_edges = numpy.arange(grmin, grmax, grbin)
+    r_edges = numpy.arange(rmin, rmax, rbin)
+    ngr = len(gr_edges) - 1
+    nr = len(r_edges) - 1
 
     xvec_pos = get_xposvector(-pdist, pdist, pixelsize)
     yvec_pos = get_yposvector(-pdist, pdist, pixelsize)
     xels = len(xvec_pos)
     yels = len(yvec_pos)
 
-    rbin = 0.15
-    grbin = 0.15
-    grmin, grmax = -0.5, 1.5
-    rmin, rmax = 18.0001, rmaglim
-
-    gr_edges = numpy.arange(grmin, grmax, grbin)
-    r_edges = numpy.arange(rmin, rmax, rbin)
-    ngr = len(gr_edges) - 1
-    nr = len(r_edges) - 1
-
-    # Filter starts inside spatial and CMD bounds on CPU before uploading to GPU
     x_min_bound = xvec_pos[0] - 0.5 * pixelsize
     x_max_bound = xvec_pos[-1] + 0.5 * pixelsize
     y_min_bound = yvec_pos[0] - 0.5 * pixelsize
     y_max_bound = yvec_pos[-1] + 0.5 * pixelsize
 
-    in_bounds = (
-        (Xpos > x_min_bound) &
-        (Xpos < x_max_bound) &
-        (Ypos > y_min_bound) &
-        (Ypos < y_max_bound) &
-        (gminr_fin >= gr_edges[0]) &
-        (gminr_fin < gr_edges[-1]) &
-        (r_fin >= r_edges[0]) &
-        (r_fin < r_edges[-1]))
+    RA_0 = 0.0
+    DEC_0 = 0.0
+    cosd = numpy.cos(numpy.deg2rad(DEC_0))
+    chunk = 2_000_000
+    xs, ys, grs, rs = [], [], [], []
+    with fits.open(catalog, memmap=True) as hdul:
+        data = hdul[1].data
+        n = len(data)
+        ra_c, dec_c = data[RAkey], data[DECkey]
+        g_c, ag_c = data[gmagkey], data[agmagkey]
+        r_c, ar_c = data[rmagkey], data[armagkey]
+        for s in range(0, n, chunk):
+            sl = slice(s, s + chunk)
+            X = 60.0 * (numpy.asarray(ra_c[sl], dtype=numpy.float64) - RA_0) * cosd
+            Y = 60.0 * (numpy.asarray(dec_c[sl], dtype=numpy.float64) - DEC_0)
+            # spatial cut first, so the magnitude columns are only read for survivors
+            m = (X > x_min_bound) & (X < x_max_bound) & (Y > y_min_bound) & (Y < y_max_bound)
+            if not m.any():
+                continue
+            g = numpy.asarray(g_c[sl], dtype=numpy.float64)[m] - numpy.asarray(ag_c[sl], dtype=numpy.float64)[m]
+            r = numpy.asarray(r_c[sl], dtype=numpy.float64)[m] - numpy.asarray(ar_c[sl], dtype=numpy.float64)[m]
+            gr = g - r
+            k = (gr >= gr_edges[0]) & (gr < gr_edges[-1]) & (r >= r_edges[0]) & (r < r_edges[-1])
+            xs.append(X[m][k]); ys.append(Y[m][k]); grs.append(gr[k]); rs.append(r[k])
 
-    # Move only valid stars to GPU
-    x_g = cp.asarray(Xpos[in_bounds])
-    y_g = cp.asarray(Ypos[in_bounds])
-    gr_g = cp.asarray(gminr_fin[in_bounds])
-    r_g = cp.asarray(r_fin[in_bounds])
+    x_g = cp.asarray(numpy.concatenate(xs))
+    y_g = cp.asarray(numpy.concatenate(ys))
+    gr_g = cp.asarray(numpy.concatenate(grs))
+    r_g = cp.asarray(numpy.concatenate(rs))
 
     # Map each star to (ix, iy) spatial pixel and (igr, ir) CMD bin on GPU
     ix = cp.clip(((x_g - x_min_bound) / pixelsize).astype(cp.int32), 0, xels - 1)
@@ -295,7 +265,7 @@ def matched_filter_gpu(
     plt.ylabel(r"$\Delta$y (arcmin)")
 
     hdu = fits.PrimaryHDU(sig_array)
-    hdu.header["SRC_ID"] = my_save_path
+    hdu.header["SRC_ID"] = str(my_save_path)
     hdu.writeto(my_save_path, overwrite=True)
 
     plt.show()
