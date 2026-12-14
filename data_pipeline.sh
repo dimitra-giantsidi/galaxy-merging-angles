@@ -3,7 +3,7 @@
 box="storm"
 num="2"
 numpix="8000"
-threshold=1.2
+threshold=1.5
 
 echo "Applying Segment"
 sd_path="/home/giantsid/MAP/substructure_detection/sd_outputs"
