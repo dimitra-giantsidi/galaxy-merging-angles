@@ -1,8 +1,7 @@
 name: conda-env-MAP
 channels:
   - conda-forge
-  - defaults
-  - default
+  - nodefaults
 dependencies:
   - _libgcc_mutex=0.1=main
   - _openmp_mutex=5.1=52_gnu
